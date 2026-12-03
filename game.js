@@ -14,7 +14,7 @@ window.addEventListener('resize', resize); resize();
 
 // ---------- save data (try/catch: private windows can throw) ----------
 const KEY = 'snake-showdown-v1';
-const save = { stars: {}, best: {}, settings: { sound: true, speed: 1, upper: false, hints: true, unlockAll: false } };
+const save = { stars: {}, best: {}, settings: { sound: true, speed: 1, upper: false, hints: true, unlockAll: false, voice: true } };
 try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s) { Object.assign(save.stars, s.stars || {}); Object.assign(save.best, s.best || {}); Object.assign(save.settings, s.settings || {}); } } catch (e) { /* no storage */ }
 function persist() { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { /* ignore */ } }
 const lk = (w, l) => `${w}-${l}`;
@@ -31,6 +31,16 @@ const SFX = ['shot', 'pop', 'word', 'miss', 'star', 'win', 'hurt', 'click', 'bos
 function audioInit() {
   if (AC) return; try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
   for (const n of SFX) fetch(`sfx/${n}.ogg`).then(r => r.arrayBuffer()).then(b => AC.decodeAudioData(b)).then(d => { BUF[n] = d; }).catch(() => {});
+}
+// ---------- read-aloud guide: a recorded voice says each letter with its finger, and reads each word (for kids who can't read yet) ----------
+const VBUF = {}; let vSrc = null;
+const vkey = w => (w.length === 1 ? 'l_' + w : 'w_' + w.replace(/ /g, '_'));
+function speak(key) {
+  if (!save.settings.sound || save.settings.voice === false || !AC) return;
+  const go = d => { try { if (vSrc) vSrc.stop(); } catch (e) { /* already stopped */ }
+    const s = AC.createBufferSource(), g = AC.createGain(); s.buffer = d; g.gain.value = 1; s.connect(g).connect(AC.destination); s.start(); vSrc = s; };
+  if (VBUF[key]) return go(VBUF[key]);
+  fetch(`voice/${key}.ogg`).then(r => (r.ok ? r.arrayBuffer() : Promise.reject())).then(b => AC.decodeAudioData(b)).then(d => { VBUF[key] = d; go(d); }).catch(() => {});
 }
 function play(n, vol = 0.6, rate = 1) {
   if (!save.settings.sound || !AC || !BUF[n]) return;
@@ -107,7 +117,7 @@ function onChar(ch) {
     play('shot', 0.45, 1 + s.typed * 0.04);
     if (s.typed === word(s).length) wordDone(s);
   } else {
-    G.bad++; play('miss', 0.35); G.flashKey = s ? word(s)[s.typed] : nextHint(); G.flashT = 0.6;
+    G.bad++; play('miss', 0.35); { const k = s ? word(s)[s.typed] : nextHint(); if (k && G.sayT <= 0) { speak(k === ' ' ? 'p_space' : 'l_' + k); G.sayT = 1.4; } } G.flashKey = s ? word(s)[s.typed] : nextHint(); G.flashT = 0.6;
     if (s) s.wobble = 0.4;
   }
 }
@@ -119,7 +129,7 @@ window.addEventListener('keydown', e => {
   if (mode === 'pause' && e.key === 'Enter') { mode = 'play'; return; }
   if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { if (e.key === ' ') e.preventDefault(); onChar(e.key); }
 });
-function beginPlay() { audioInit(); play('click'); mode = 'play'; if (G.boss) play('boss', 0.6); }
+function beginPlay() { audioInit(); play('click'); mode = 'play'; G.said = null; if (G.boss) { play('boss', 0.6); speak('x_3'); G.sayT = 1.6; } }
 
 // buttons: rebuilt each frame by the drawing code, hit-tested on pointer down
 let buttons = [];
@@ -157,6 +167,7 @@ function finish(won) {
   let stars = 0;
   if (won) stars = acc >= 0.9 && G.lost === 0 ? 3 : acc >= 0.75 && G.lost <= 1 ? 2 : 1;
   G.result = { won, acc, wpm, stars, prev: save.stars[lk(G.w, G.l)] || 0 };
+  if (won) speak(pick(['x_0', 'x_1', 'x_2']));
   if (won) {
     save.stars[lk(G.w, G.l)] = Math.max(G.result.prev, stars);
     const b = save.best[lk(G.w, G.l)]; if (!b || wpm > b) save.best[lk(G.w, G.l)] = Math.round(wpm);
@@ -180,6 +191,10 @@ function update(dt) {
   if (mode === 'intro') G.introT += dt;
   if (mode === 'result') G.resT += dt;
   if (mode !== 'play') return;
+  // read aloud the snake the child should type next, once per word (the voice waits until the previous line had time to finish)
+  G.sayT = Math.max(0, (G.sayT || 0) - dt);
+  { const s = G.target && G.target.state === 'come' ? G.target : G.snakes.filter(x => x.state === 'come').sort((a, b) => a.z - b.z)[0];
+    if (s && s.typed === 0 && G.sayT <= 0) { const k = (s.id ?? (s.id = Math.random())) + ':' + s.wi; if (G.said !== k) { G.said = k; speak(vkey(word(s))); G.sayT = 1.1; } } }
   G.time += dt; G.travel += dt * 3.2; G.flashT = Math.max(0, G.flashT - dt); G.shake = Math.max(0, G.shake - dt);
   // spawn
   if (!G.boss && G.queue.length) {
@@ -523,6 +538,7 @@ function drawSettings() {
     ['Snake speed', S.speed < 1 ? 'Gentle' : S.speed > 1 ? 'Fast' : 'Normal', () => { S.speed = S.speed < 1 ? 1 : S.speed > 1 ? 0.75 : 1.3; }],
     ['Letters', S.upper ? 'UPPER CASE' : 'lower case', () => { S.upper = !S.upper; }],
     ['Keyboard hints', S.hints ? 'On' : 'Off', () => { S.hints = !S.hints; }],
+    ['Read aloud', S.voice !== false ? 'On' : 'Off', () => { S.voice = S.voice === false; }],
     ['Open all levels', S.unlockAll ? 'Yes' : 'No', () => { S.unlockAll = !S.unlockAll; }],
   ];
   const bw = Math.min(520, W - 32), x = (W - bw) / 2;
@@ -535,7 +551,7 @@ function drawSettings() {
   pill(x, y, bw / 2 - 8, 50, 'Done', () => { mode = 'map'; }, '#2bb673', 22);
   pill(x + bw / 2 + 8, y, bw / 2 - 8, 50, 'Reset progress', () => { if (confirm('Erase all stars?')) { save.stars = {}; save.best = {}; persist(); } }, '#e8336d', 18);
   ctx.font = `600 15px ${FONT}`; ctx.fillStyle = '#6b4f2a'; ctx.textAlign = 'center';
-  wrap('Progress is saved only in this browser. No accounts, no data collected. Sounds: Kenney (CC0).', W / 2, y + 90, bw, 22);
+  wrap('Progress is saved only in this browser. No accounts, no data collected. Sounds: Kenney (CC0). Voice: Kokoro af_heart (Apache-2.0), recorded offline.', W / 2, y + 90, bw, 22);
   ctx.textAlign = 'left';
 }
 
